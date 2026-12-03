@@ -482,13 +482,24 @@ function grandTotal(rows){
 async function loadReportRows(){
   const month=$("reportMonth").value,lorryId=$("reportLorry").value;
   const source=await monthEntries(month);
-  return source.filter(x=>x.status!=="void"&&(!lorryId||x.lorryId===lorryId));
+  return source.filter(x=>x.status!=="void"&&(!lorryId||x.lorryId===lorryId)).map(x=>{
+    const start=new Date(x.correctedStart||x.originalStart),end=new Date(x.correctedEnd||x.originalEnd);
+    if(!Number.isFinite(+start)||!Number.isFinite(+end)||end<=start)return x;
+    for(let d=new Date(start);d<end;d.setHours(24,0,0,0)){
+      if(d.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(h=>h.date===dk(d)))){
+        const c=calc(start,end,!!x.publicHolidayEntitled);
+        if(Math.abs(c.totals.total-(end-start)/3600000)>0.03)throw Error("Invalid work duration for "+dk(start));
+        return {...x,...c};
+      }
+    }
+    return x;
+  });
 }
 async function recalculateSpecialRates(){
   if(S.role!=="manager")return;
   const month=$("reportMonth").value,lorry=$("reportLorry").value,button=$("recalculateSpecial");
   if(!month)return appNotice("Select a report month first.");
-  if(!await appConfirm("Recalculate Sunday and entitled Public Holiday entries for "+month+(lorry?" · "+ln(lorry):" · all lorries")+" using current special rates? Standard-day categories are retained where stored segments exist. Affected shifts are priced using current rates. Review status will not change."))return;
+  if(!await appConfirm("Recalculate Sunday and entitled Public Holiday entries for "+month+(lorry?" · "+ln(lorry):" · all lorries")+" using current special rates? Affected shifts are rebuilt from work times using the existing standard-day rules and current rates. Review status will not change."))return;
   button.disabled=true;
   let changed=0,skipped=0;
   try{
@@ -496,15 +507,14 @@ async function recalculateSpecialRates(){
       const f=S.fb;
       const settingsSnap=await f.getDocFromServer(f.doc(f.db,"settings","global"));
       const saved=settingsSnap.exists()?settingsSnap.data():{};
-      if(saved.sundayRate==null||saved.holidayRate==null)throw Error("Save Sunday and Public Holiday rates in Settings first.");
       S.settings={...DEF,...saved};
+      for(const p of ["sunday","holiday"]){S.settings[p+"Rate"]=saved[p+"Rate"]??S.settings.otRate;S.settings[p+"NightRate"]=saved[p+"NightRate"]??S.settings.nightRate;}
       S.holidays=await col("holidays");
     }
     const source=await monthEntries(month);
     for(const row of source){
       if(row.status==="void"||(lorry&&row.lorryId!==lorry))continue;
-      // Reclassify only the special calendar-day portions of existing segments.
-      // Standard segments retain their original category and contribution to amount.
+      // Use the same calculation as a new entry, not previously stored categories.
       const apply=x=>{
         if(!x||x.status==="void"||(lorry&&x.lorryId!==lorry))return null;
         const start=new Date(x.correctedStart||x.originalStart),end=new Date(x.correctedEnd||x.originalEnd);
@@ -514,39 +524,11 @@ async function recalculateSpecialRates(){
           if(d.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(h=>h.date===dk(d)))){special=true;break}
         }
         if(!special)return null;
-        const old=x.totals||{};
         const c=calc(start,end,!!x.publicHolidayEntitled);
-        // Preserve standard-day portions from stored segments when present.
-        // For older records lacking segments, reconstruct from original times.
-        const keys=["normal","ot","night","sunday","sundayNight","holiday","holidayNight"];
-        const specialCategories=["sunday","sundayNight","holiday","holidayNight"];
-        const isSpecial=d=>d.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(h=>h.date===dk(d)));
-        const previous=Array.isArray(x.segments)&&x.segments.length?x.segments:null;
-        const segments=[];
-        if(previous){
-          for(const seg of previous){
-            const a=new Date(seg.start),b=new Date(seg.end);
-            if(!Number.isFinite(+a)||!Number.isFinite(+b)||b<=a||!keys.includes(seg.category))return {skip:true};
-            let d=new Date(a);
-            while(d<b){
-              const midnight=new Date(d);midnight.setHours(24,0,0,0);
-              const e=new Date(Math.min(+b,+midnight));
-              if(isSpecial(d))segments.push(...calc(d,e,!!x.publicHolidayEntitled).segments);
-              else segments.push({...seg,date:dk(d),start:d.toISOString(),end:e.toISOString()});
-              d=e;
-            }
-          }
-        }else segments.push(...c.segments);
-        const totals={normal:0,ot:0,night:0,sunday:0,sundayNight:0,holiday:0,holidayNight:0,total:0,amount:0};
-        for(const seg of segments){
-          const h=(new Date(seg.end)-new Date(seg.start))/3600000;
-          totals[seg.category]+=h;totals.total+=h;totals.amount+=h*rate(seg.category);
-        }
-        if(Math.abs(totals.total-(end-start)/3600000)>0.03)return {skip:true};
-        for(const k of [...keys,"total","amount"])totals[k]=Number(totals[k].toFixed(2));
-        if(!specialCategories.some(k=>totals[k]>0))return null;
-        if([...keys,"total","amount"].every(k=>Number(old[k]||0)===totals[k]))return null;
-        return {totals,segments};
+        if(Math.abs(c.totals.total-(end-start)/3600000)>0.03)return {skip:true};
+        const old=x.totals||{};
+        if(Object.keys(c.totals).every(k=>Number(old[k]||0)===c.totals[k]))return null;
+        return c;
       };
       if(S.mode==="demo"){
         const patch=apply(row);if(patch?.skip)skipped++;else if(patch){Object.assign(row,patch);changed++}
@@ -717,7 +699,7 @@ async function exportPdf(){
   const pages=doc.internal.getNumberOfPages();for(let p=1;p<=pages;p++){doc.setPage(p);doc.setFontSize(8);doc.setTextColor(100,110,125);doc.line(12,199,284,199);doc.text("Page "+p+" / "+pages,283,204,{align:"right"})}doc.save("lorry-report-"+(month||"all")+".pdf");
 }
 function settingsUI(){const s=S.settings;["normalStart","normalEnd","saturdayEnd","lunchStart","lunchEnd","nightStart","nightEnd","normalRate","otRate","nightRate","sundayRate","sundayNightRate","holidayRate","holidayNightRate"].forEach(k=>{if($(k))$(k).value=s[k]});for(const p of ["sunday","holiday"]){$(p+"Split").checked=!!s[p+"Split"];$(p+"NightRate").disabled=!s[p+"Split"];$(p+"RateLabel").textContent=s[p+"Split"]?"Day rate / hour":"Flat rate / hour"}$("lorryList").innerHTML=S.lorries.map(x=>'<span class="chip">'+esc(x.plate)+"</span>").join("");$("holidayList").innerHTML=S.holidays.sort((a,b)=>a.date.localeCompare(b.date)).map(x=>'<span class="chip calendar-holiday">'+esc(x.date)+" · "+esc(x.name)+"</span>").join("")}
-async function saveSettings(e){e.preventDefault();const n={normalStart:$("normalStart").value,normalEnd:$("normalEnd").value,saturdayEnd:$("saturdayEnd").value,lunchStart:$("lunchStart").value,lunchEnd:$("lunchEnd").value,nightStart:$("nightStart").value,nightEnd:$("nightEnd").value,normalRate:Number($("normalRate").value),otRate:Number($("otRate").value),nightRate:Number($("nightRate").value),sundayRate:Number($("sundayRate").value),sundayNightRate:Number($("sundayNightRate").value),sundaySplit:$("sundaySplit").checked,holidayRate:Number($("holidayRate").value),holidayNightRate:Number($("holidayNightRate").value),holidaySplit:$("holidaySplit").checked};S.settings=n;if(S.mode==="firebase"){const f=S.fb;await f.setDoc(f.doc(f.db,"settings","global"),n,{merge:true})}settingsUI();appNotice("Settings saved.")}
+async function saveSettings(e){e.preventDefault();const n={normalStart:$("normalStart").value,normalEnd:$("normalEnd").value,saturdayEnd:$("saturdayEnd").value,lunchStart:$("lunchStart").value,lunchEnd:$("lunchEnd").value,nightStart:$("nightStart").value,nightEnd:$("nightEnd").value,normalRate:Number($("normalRate").value),otRate:Number($("otRate").value),nightRate:Number($("nightRate").value),sundayRate:Number($("sundayRate").value),sundayNightRate:Number($("sundayNightRate").value),sundaySplit:$("sundaySplit").checked,holidayRate:Number($("holidayRate").value),holidayNightRate:Number($("holidayNightRate").value),holidaySplit:$("holidaySplit").checked};if(S.mode==="firebase"){const f=S.fb;await f.setDoc(f.doc(f.db,"settings","global"),n,{merge:true})}S.settings=n;settingsUI();await report();appNotice("Settings saved.")}
 async function addMaster(type,value){value=value.trim();if(!value)return;const data=type==="lorries"?{plate:value,active:true}:{name:value,active:true};if(S.mode==="firebase"){const f=S.fb,r=await f.addDoc(f.collection(f.db,type),data);S[type].push({id:r.id,...data})}else S[type].push({id:String(Date.now()),...data});selectors();settingsUI()}
 async function addHoliday(date,name){if(S.mode==="firebase"){const f=S.fb;await f.setDoc(f.doc(f.db,"holidays",date),{date,name})}const h=S.holidays.find(x=>x.date===date);if(h)h.name=name;else S.holidays.push({id:date,date,name});settingsUI();refreshEntryRows()}
 function view(name){document.querySelectorAll(".view").forEach(x=>x.classList.add("hidden"));$("view-"+name).classList.remove("hidden");document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("active",x.dataset.view===name));if(name==="records")records();if(name==="reports")report()}
