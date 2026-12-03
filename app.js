@@ -158,7 +158,12 @@ function entryRowTemplate(values={},showPH=false){
 }
 function refreshEntryRows(){
   const rows=[...$("entryRows").querySelectorAll(".entry-row")];
-  rows.forEach(r=>r.querySelector(".remove-entry-row").classList.toggle("hidden",rows.length===1));
+  rows.forEach(r=>{
+    r.querySelector(".remove-entry-row").classList.toggle("hidden",rows.length===1);
+    const date=r.querySelector(".row-date").value;
+    r.classList.toggle("calendar-holiday",S.holidays.some(h=>h.date===date));
+    r.classList.toggle("calendar-sunday",!!date && parse(date,"00:00").getDay()===0 && !S.holidays.some(h=>h.date===date));
+  });
 }
 function addEntryRow(values={},showPH=true){
   $("entryRows").insertAdjacentHTML("beforeend",entryRowTemplate(values,showPH));
@@ -272,7 +277,7 @@ function table(rows){
       const voidBtn='<button class="record-action danger-link" data-void="1">Void Entry</button>';
       actions='<td><div class="record-actions" data-id="'+esc(x.id)+'">'+mark+correct+correction+voidBtn+'</div></td>';
     }
-    return "<tr data-record-id='"+esc(x.id)+"'>"+selectCell+"<td>"+esc(fmtD(a))+"</td><td>"+esc(ln(x.lorryId,x.lorryPlate))+"</td><td>"+esc(x.shiftLabel||("Shift "+(x.shiftNo||"?")))+"</td><td>"+esc(fmtT(a))+"</td><td>"+esc(endDisplay)+"</td><td>"+Number(x.totals?.total||0).toFixed(2)+"</td><td>"+esc(status+corrected)+"</td>"+actions+"</tr>"
+    return "<tr class='"+(S.holidays.some(h=>h.date===dk(a))?"calendar-holiday":a.getDay()===0?"calendar-sunday":"")+"' data-record-id='"+esc(x.id)+"'>"+selectCell+"<td>"+esc(fmtD(a))+"</td><td>"+esc(ln(x.lorryId,x.lorryPlate))+"</td><td>"+esc(x.shiftLabel||("Shift "+(x.shiftNo||"?")))+"</td><td>"+esc(fmtT(a))+"</td><td>"+esc(endDisplay)+"</td><td>"+Number(x.totals?.total||0).toFixed(2)+"</td><td>"+esc(status+corrected)+"</td>"+actions+"</tr>"
   }).join("")+"</tbody></table>";
 }
 function updateBulkReview(){
@@ -479,6 +484,85 @@ async function loadReportRows(){
   const source=await monthEntries(month);
   return source.filter(x=>x.status!=="void"&&(!lorryId||x.lorryId===lorryId));
 }
+async function recalculateSpecialRates(){
+  if(S.role!=="manager")return;
+  const month=$("reportMonth").value,lorry=$("reportLorry").value,button=$("recalculateSpecial");
+  if(!month)return appNotice("Select a report month first.");
+  if(!await appConfirm("Recalculate Sunday and entitled Public Holiday entries for "+month+(lorry?" · "+ln(lorry):" · all lorries")+" using current special rates? Ordinary hours and their existing amounts will be retained. Review status will not change."))return;
+  button.disabled=true;
+  let changed=0,skipped=0;
+  try{
+    if(S.mode==="firebase"){
+      const f=S.fb;
+      const settingsSnap=await f.getDocFromServer(f.doc(f.db,"settings","global"));
+      const saved=settingsSnap.exists()?settingsSnap.data():{};
+      if(saved.sundayRate==null||saved.holidayRate==null)throw Error("Save Sunday and Public Holiday rates in Settings first.");
+      S.settings={...DEF,...saved};
+      S.holidays=await col("holidays");
+    }
+    const source=await monthEntries(month);
+    for(const row of source){
+      if(row.status==="void"||(lorry&&row.lorryId!==lorry))continue;
+      // Reclassify only the special calendar-day portions of existing segments.
+      // Standard segments retain their original category and contribution to amount.
+      const apply=x=>{
+        if(!x||x.status==="void"||(lorry&&x.lorryId!==lorry))return null;
+        const start=new Date(x.correctedStart||x.originalStart),end=new Date(x.correctedEnd||x.originalEnd);
+        if(!Number.isFinite(+start)||!Number.isFinite(+end)||end<=start)return null;
+        let special=false;
+        for(let d=new Date(start);d<end;d.setHours(24,0,0,0)){
+          if(d.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(h=>h.date===dk(d)))){special=true;break}
+        }
+        if(!special)return null;
+        // Current special-category records are already calculated; do not reprice them.
+        if(Object.prototype.hasOwnProperty.call(x.totals||{},"sunday"))return null;
+        const c=calc(start,end,!!x.publicHolidayEntitled);
+        const old=x.totals||{};
+        const keys=["normal","ot","night","sunday","sundayNight","holiday","holidayNight"];
+        const historicalStandard={normal:0,ot:0,night:0};
+        const oldSpecial={normal:0,ot:0,night:0};
+        if(!Array.isArray(x.segments)||!x.segments.length||!Number.isFinite(Number(old.amount)))return {skip:true};
+        let specialHours=0,standardHours=0;
+        for(const seg of x.segments){
+          const a=new Date(seg.start),b=new Date(seg.end),h=(b-a)/3600000;
+          if(!Number.isFinite(h)||h<=0||!(seg.category in historicalStandard))return {skip:true};
+          const isSpecial=a.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(z=>z.date===dk(a)));
+          if(isSpecial){oldSpecial[seg.category]+=h;specialHours+=h}else{historicalStandard[seg.category]+=h;standardHours+=h}
+        }
+        if(Math.abs(specialHours+standardHours-Number(old.total))>0.03)return {skip:true};
+        // Mixed shifts can only be safely repriced if stored amount matches the old
+        // categories at current standard rates (historical per-hour rates were not stored).
+        const oldExpected=["normal","ot","night"].reduce((sum,k)=>sum+Number(old[k]||0)*rate(k),0);
+        if(standardHours>0&&Math.abs(oldExpected-Number(old.amount))>0.03)return {skip:true};
+        const segments=[];
+        for(const seg of x.segments){
+          const a=new Date(seg.start),b=new Date(seg.end);
+          if(a.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(h=>h.date===dk(a))))segments.push(...calc(a,b,!!x.publicHolidayEntitled).segments);
+          else segments.push(seg);
+        }
+        const totals={normal:0,ot:0,night:0,sunday:0,sundayNight:0,holiday:0,holidayNight:0,total:Number(old.total),amount:0};
+        let specialAmount=0;
+        for(const seg of segments){const h=(new Date(seg.end)-new Date(seg.start))/3600000;totals[seg.category]+=h;if(!["normal","ot","night"].includes(seg.category))specialAmount+=h*rate(seg.category)}
+        totals.amount=standardHours>0?Number(old.amount)-["normal","ot","night"].reduce((sum,k)=>sum+oldSpecial[k]*rate(k),0)+specialAmount:specialAmount;
+        for(const k of [...keys,"amount"])totals[k]=Number(totals[k].toFixed(2));
+        return {totals,segments};
+      };
+      if(S.mode==="demo"){
+        const patch=apply(row);if(patch?.skip)skipped++;else if(patch){Object.assign(row,patch);changed++}
+      }else{
+        const f=S.fb,ref=f.doc(f.db,"workEntries",row.id);
+        const result=await f.runTransaction(f.db,async tx=>{
+          const snap=await tx.get(ref);if(!snap.exists())return "none";
+          const patch=apply(snap.data());if(!patch)return "none";if(patch.skip)return "skip";
+          tx.update(ref,patch);return "changed";
+        });
+        if(result==="changed")changed++;else if(result==="skip")skipped++;
+      }
+    }
+    appNotice(changed+" entries recalculated. "+skipped+" require manual review.");
+  }catch(e){appNotice("Recalculation stopped after "+changed+" updates: "+e.message)}
+  finally{button.disabled=false;invalidateMonths();await records();await report()}
+}
 async function report(){
   const request=++S.reportRequest;
   const selectedMonth=$("reportMonth").value,selectedLorry=$("reportLorry").value;
@@ -530,7 +614,7 @@ async function report(){
         const st=new Date(x.correctedStart||x.originalStart),en=new Date(x.correctedEnd||x.originalEnd),t=x.totals||{};
         const amountCell="<td>"+money(t.amount)+"</td>";
         const endDisplay=(x.correctedOvernight??x.overnight)?fmtD(en)+" "+fmtT(en):fmtT(en);
-        return "<tr><td>"+esc(fmtD(st))+"</td><td>"+esc(x.shiftLabel||("Shift "+(x.shiftNo||"?")))+"</td><td>"+esc(fmtT(st))+"</td><td>"+esc(endDisplay)+"</td><td>"+Number(t.normal||0).toFixed(2)+"</td><td>"+Number(t.ot||0).toFixed(2)+"</td><td>"+Number(t.night||0).toFixed(2)+"</td><td>"+Number(t.sunday||0).toFixed(2)+"</td><td>"+Number(t.sundayNight||0).toFixed(2)+"</td><td>"+Number(t.holiday||0).toFixed(2)+"</td><td>"+Number(t.holidayNight||0).toFixed(2)+"</td><td>"+Number(t.total||0).toFixed(2)+"</td>"+amountCell+"</tr>";
+        return "<tr class='"+(S.holidays.some(h=>h.date===dk(st))?"calendar-holiday":st.getDay()===0?"calendar-sunday":"")+"'><td>"+esc(fmtD(st))+"</td><td>"+esc(x.shiftLabel||("Shift "+(x.shiftNo||"?")))+"</td><td>"+esc(fmtT(st))+"</td><td>"+esc(endDisplay)+"</td><td>"+Number(t.normal||0).toFixed(2)+"</td><td>"+Number(t.ot||0).toFixed(2)+"</td><td>"+Number(t.night||0).toFixed(2)+"</td><td>"+Number(t.sunday||0).toFixed(2)+"</td><td>"+Number(t.sundayNight||0).toFixed(2)+"</td><td>"+Number(t.holiday||0).toFixed(2)+"</td><td>"+Number(t.holidayNight||0).toFixed(2)+"</td><td>"+Number(t.total||0).toFixed(2)+"</td>"+amountCell+"</tr>";
       }).join("");
       html+='</tbody></table>';
       const summaryLabel=selected?"Total":"Subtotal";
@@ -635,10 +719,10 @@ async function exportPdf(){
   }
   const pages=doc.internal.getNumberOfPages();for(let p=1;p<=pages;p++){doc.setPage(p);doc.setFontSize(8);doc.setTextColor(100,110,125);doc.line(12,199,284,199);doc.text("Page "+p+" / "+pages,283,204,{align:"right"})}doc.save("lorry-report-"+(month||"all")+".pdf");
 }
-function settingsUI(){const s=S.settings;["normalStart","normalEnd","saturdayEnd","lunchStart","lunchEnd","nightStart","nightEnd","normalRate","otRate","nightRate","sundayRate","sundayNightRate","holidayRate","holidayNightRate"].forEach(k=>{if($(k))$(k).value=s[k]});for(const p of ["sunday","holiday"]){$(p+"Split").checked=!!s[p+"Split"];$(p+"NightRate").disabled=!s[p+"Split"];$(p+"RateLabel").textContent=s[p+"Split"]?"Day rate / hour":"Flat rate / hour"}$("lorryList").innerHTML=S.lorries.map(x=>'<span class="chip">'+esc(x.plate)+"</span>").join("");$("holidayList").innerHTML=S.holidays.sort((a,b)=>a.date.localeCompare(b.date)).map(x=>'<span class="chip">'+esc(x.date)+" · "+esc(x.name)+"</span>").join("")}
+function settingsUI(){const s=S.settings;["normalStart","normalEnd","saturdayEnd","lunchStart","lunchEnd","nightStart","nightEnd","normalRate","otRate","nightRate","sundayRate","sundayNightRate","holidayRate","holidayNightRate"].forEach(k=>{if($(k))$(k).value=s[k]});for(const p of ["sunday","holiday"]){$(p+"Split").checked=!!s[p+"Split"];$(p+"NightRate").disabled=!s[p+"Split"];$(p+"RateLabel").textContent=s[p+"Split"]?"Day rate / hour":"Flat rate / hour"}$("lorryList").innerHTML=S.lorries.map(x=>'<span class="chip">'+esc(x.plate)+"</span>").join("");$("holidayList").innerHTML=S.holidays.sort((a,b)=>a.date.localeCompare(b.date)).map(x=>'<span class="chip calendar-holiday">'+esc(x.date)+" · "+esc(x.name)+"</span>").join("")}
 async function saveSettings(e){e.preventDefault();const n={normalStart:$("normalStart").value,normalEnd:$("normalEnd").value,saturdayEnd:$("saturdayEnd").value,lunchStart:$("lunchStart").value,lunchEnd:$("lunchEnd").value,nightStart:$("nightStart").value,nightEnd:$("nightEnd").value,normalRate:Number($("normalRate").value),otRate:Number($("otRate").value),nightRate:Number($("nightRate").value),sundayRate:Number($("sundayRate").value),sundayNightRate:Number($("sundayNightRate").value),sundaySplit:$("sundaySplit").checked,holidayRate:Number($("holidayRate").value),holidayNightRate:Number($("holidayNightRate").value),holidaySplit:$("holidaySplit").checked};S.settings=n;if(S.mode==="firebase"){const f=S.fb;await f.setDoc(f.doc(f.db,"settings","global"),n,{merge:true})}settingsUI();appNotice("Settings saved.")}
 async function addMaster(type,value){value=value.trim();if(!value)return;const data=type==="lorries"?{plate:value,active:true}:{name:value,active:true};if(S.mode==="firebase"){const f=S.fb,r=await f.addDoc(f.collection(f.db,type),data);S[type].push({id:r.id,...data})}else S[type].push({id:String(Date.now()),...data});selectors();settingsUI()}
-async function addHoliday(date,name){if(S.mode==="firebase"){const f=S.fb;await f.setDoc(f.doc(f.db,"holidays",date),{date,name})}const h=S.holidays.find(x=>x.date===date);if(h)h.name=name;else S.holidays.push({id:date,date,name});settingsUI()}
+async function addHoliday(date,name){if(S.mode==="firebase"){const f=S.fb;await f.setDoc(f.doc(f.db,"holidays",date),{date,name})}const h=S.holidays.find(x=>x.date===date);if(h)h.name=name;else S.holidays.push({id:date,date,name});settingsUI();refreshEntryRows()}
 function view(name){document.querySelectorAll(".view").forEach(x=>x.classList.add("hidden"));$("view-"+name).classList.remove("hidden");document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("active",x.dataset.view===name));if(name==="records")records();if(name==="reports")report()}
 function wire(){
   $("loginForm").onsubmit=async e=>{
@@ -686,6 +770,7 @@ function wire(){
   document.querySelectorAll(".tabs button").forEach(x=>x.onclick=()=>view(x.dataset.view));
   $("addEntryRow").onclick=()=>addEntryRow({},true);
   $("entryRows").onclick=e=>{const b=e.target.closest(".remove-entry-row");if(b){b.closest(".entry-row").remove();refreshEntryRows()}};
+  $("entryRows").addEventListener("change",refreshEntryRows);
   $("workForm").onsubmit=submit;
   $("recordApply").onclick=()=>{S.page=0;records()};
   $("recordMonth").onchange=()=>{S.page=0;records()};
@@ -711,6 +796,7 @@ function wire(){
   $("correctionPH").onchange=correctionPreview;
   $("reportMonth").onchange=report;
   $("reportLorry").onchange=report;
+  $("recalculateSpecial").onclick=recalculateSpecialRates;
   $("exportExcel").onclick=exportExcel;
   $("exportPdf").onclick=exportPdf;
   for(const p of ["sunday","holiday"]){$(p+"Split").onchange=()=>{$(p+"NightRate").disabled=!$(p+"Split").checked;$(p+"RateLabel").textContent=$(p+"Split").checked?"Day rate / hour":"Flat rate / hour"}}$("settingsForm").onsubmit=saveSettings;$("lorryForm").onsubmit=async e=>{e.preventDefault();await addMaster("lorries",$("lorryPlate").value);e.target.reset()};$("holidayForm").onsubmit=async e=>{e.preventDefault();await addHoliday($("holidayDate").value,$("holidayName").value.trim());e.target.reset()};
