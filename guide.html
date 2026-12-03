@@ -155,18 +155,18 @@ footer{padding:40px 0 54px;color:#8a909c;font-size:12px;text-align:center}
 </section>
 
 <section id="calculation" class="section">
-  <div class="section-title"><div><div class="kicker">05 · Hour Calculation</div><h2>Normal, OT and Night Shift</h2></div><div class="sub">All payable work is grouped into three main categories.</div></div>
+  <div class="section-title"><div><div class="kicker">05 · Hour Calculation</div><h2>Normal, OT and Night Shift</h2></div><div class="sub">Standard hours, Sunday and entitled Public Holiday hours are calculated separately.</div></div>
   <div class="grid">
     <div class="card"><h3><span class="tag blue">Normal</span></h3><p>Hours within the configured normal working window that do not fall into a higher-priority category.</p></div>
-    <div class="card"><h3><span class="tag amber">OT</span></h3><p>OT includes after-hours work, Sunday/off-day work, Public Holiday entitlement and lunch overtime under the configured rules.</p></div>
-    <div class="card"><h3><span class="tag red">Night Shift</span></h3><p>Hours inside the configured night window. Night Shift has priority over OT and Normal.</p></div>
+    <div class="card"><h3><span class="tag amber">OT</span></h3><p>OT includes standard after-hours and lunch overtime under the configured rules.</p></div>
+    <div class="card"><h3><span class="tag red">Night Shift</span></h3><p>Hours inside the configured night window. For standard days, Night Shift has priority over OT and Normal.</p></div>
   </div>
 
   <div class="card" style="margin-top:14px">
-    <div class="rule"><b>Priority</b><span>Night Shift → OT → Normal.</span></div>
+    <div class="rule"><b>Priority</b><span>Entitled Public Holiday → Sunday → Night Shift → OT → Normal.</span></div>
     <div class="rule"><b>Decimal hours</b><span>Hours are displayed as decimals. Example: 2 hours 30 minutes = 2.50 hours; 1 hour 59 minutes = 1.98 hours after rounding.</span></div>
-    <div class="rule"><b>Sunday / Off Day</b><span>Counted under OT.</span></div>
-    <div class="rule"><b>Public Holiday</b><span>When PH entitlement is ticked and the date matches a configured Public Holiday, eligible hours are counted under OT unless Night Shift takes priority.</span></div>
+    <div class="rule"><b>Sunday / Off Day</b><span>Uses the Sunday flat rate, or separate day and night rates when enabled.</span></div>
+    <div class="rule"><b>Public Holiday</b><span>When PH entitlement is ticked and the date matches a configured Public Holiday, eligible hours use the Public Holiday flat rate, or separate day and night rates when enabled.</span></div>
     <div class="rule"><b>Lunch OT</b><span>The configured lunch window is treated as OT and included in the OT total.</span></div>
   </div>
 </section>
@@ -178,7 +178,7 @@ footer{padding:40px 0 54px;color:#8a909c;font-size:12px;text-align:center}
     <div class="step"><b>Select Month</b><span>Choose the reporting month.</span></div><div class="arrow">→</div>
     <div class="step"><b>Select Lorry</b><span>Choose one lorry or All Lorries.</span></div><div class="arrow">→</div>
     <div class="step"><b>Review Details</b><span>Check Date, Shift, Start, End and hour categories.</span></div><div class="arrow">→</div>
-    <div class="step"><b>Check Totals</b><span>Normal, OT, Night Shift, Total Hours and Amount.</span></div><div class="arrow">→</div>
+    <div class="step"><b>Check Totals</b><span>Normal, OT, Night Shift, Sunday, Sunday Night, PH, PH Night, Total Hours and Amount.</span></div><div class="arrow">→</div>
     <div class="step"><b>Export</b><span>Download Excel or PDF.</span></div>
   </div>
 
@@ -191,9 +191,9 @@ footer{padding:40px 0 54px;color:#8a909c;font-size:12px;text-align:center}
     <thead><tr><th>Report Detail</th><th>Meaning</th></tr></thead>
     <tbody>
       <tr><td>Normal hrs</td><td>Total Normal hours.</td></tr>
-      <tr><td>OT hrs</td><td>Total OT hours, including eligible Sunday/off-day, PH and lunch OT.</td></tr>
+      <tr><td>OT hrs</td><td>Standard OT hours, including lunch OT.</td></tr>
       <tr><td>Night Shift hrs</td><td>Total hours counted under the Night Shift category.</td></tr>
-      <tr><td>Total hrs</td><td>Normal + OT + Night Shift.</td></tr>
+      <tr><td>Total hrs</td><td>Sum of all seven non-overlapping rate categories.</td></tr>
       <tr><td>Amount</td><td>Calculated from the configured hourly rates. Currency is shown with thousands separators, for example RM 12,450.75.</td></tr>
     </tbody>
   </table>
@@ -205,7 +205,7 @@ footer{padding:40px 0 54px;color:#8a909c;font-size:12px;text-align:center}
   <div class="section-title"><div><div class="kicker">07 · Manager Settings</div><h2>Maintain the calculation rules</h2></div><div class="sub">Settings is Manager-only because changes here affect future hour and amount calculations.</div></div>
   <div class="grid two">
     <div class="card"><h3>Working Hours</h3><p>Normal start, Normal end, Saturday normal end, lunch start/end and Night Shift start/end.</p></div>
-    <div class="card"><h3>Rates</h3><p>Normal rate/hour, OT rate/hour and Night Shift rate/hour.</p></div>
+    <div class="card"><h3>Rates</h3><p>Normal, OT and Night Shift rates, plus independent Sunday and Public Holiday flat rates with optional separate night rates.</p></div>
     <div class="card"><h3>Lorries</h3><p>Add and maintain the lorry list used by Work Entry, Records and Reports.</p></div>
     <div class="card"><h3>Public Holidays</h3><p>Add Public Holiday dates and names so PH entitlement can be calculated correctly.</p></div>
   </div>

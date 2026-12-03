@@ -165,6 +165,18 @@
               <label>OT rate / hour<input id="otRate" type="number" min="0" step="0.01"></label>
               <label>Night shift rate / hour<input id="nightRate" type="number" min="0" step="0.01"></label>
             </div>
+            <h3>Sunday Rates</h3>
+            <label class="ph-cell"><input id="sundaySplit" type="checkbox"> Separate night rate</label>
+            <div class="grid two">
+              <label><span id="sundayRateLabel">Flat rate / hour</span><input id="sundayRate" type="number" min="0" step="0.01" required></label>
+              <label>Night rate / hour<input id="sundayNightRate" type="number" min="0" step="0.01" required disabled></label>
+            </div>
+            <h3>Public Holiday Rates</h3>
+            <label class="ph-cell"><input id="holidaySplit" type="checkbox"> Separate night rate</label>
+            <div class="grid two">
+              <label><span id="holidayRateLabel">Flat rate / hour</span><input id="holidayRate" type="number" min="0" step="0.01" required></label>
+              <label>Night rate / hour<input id="holidayNightRate" type="number" min="0" step="0.01" required disabled></label>
+            </div>
             <button class="primary" type="submit">Save Settings</button>
           </form>
 
