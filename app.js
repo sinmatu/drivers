@@ -488,7 +488,7 @@ async function recalculateSpecialRates(){
   if(S.role!=="manager")return;
   const month=$("reportMonth").value,lorry=$("reportLorry").value,button=$("recalculateSpecial");
   if(!month)return appNotice("Select a report month first.");
-  if(!await appConfirm("Recalculate Sunday and entitled Public Holiday entries for "+month+(lorry?" · "+ln(lorry):" · all lorries")+" using current special rates? Ordinary hours and their existing amounts will be retained. Review status will not change."))return;
+  if(!await appConfirm("Recalculate Sunday and entitled Public Holiday entries for "+month+(lorry?" · "+ln(lorry):" · all lorries")+" using current special rates? Standard-day categories are retained where stored segments exist. Affected shifts are priced using current rates. Review status will not change."))return;
   button.disabled=true;
   let changed=0,skipped=0;
   try{
@@ -514,37 +514,38 @@ async function recalculateSpecialRates(){
           if(d.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(h=>h.date===dk(d)))){special=true;break}
         }
         if(!special)return null;
-        // Current special-category records are already calculated; do not reprice them.
-        if(Object.prototype.hasOwnProperty.call(x.totals||{},"sunday"))return null;
-        const c=calc(start,end,!!x.publicHolidayEntitled);
         const old=x.totals||{};
+        const c=calc(start,end,!!x.publicHolidayEntitled);
+        // Preserve standard-day portions from stored segments when present.
+        // For older records lacking segments, reconstruct from original times.
         const keys=["normal","ot","night","sunday","sundayNight","holiday","holidayNight"];
-        const historicalStandard={normal:0,ot:0,night:0};
-        const oldSpecial={normal:0,ot:0,night:0};
-        if(!Array.isArray(x.segments)||!x.segments.length||!Number.isFinite(Number(old.amount)))return {skip:true};
-        let specialHours=0,standardHours=0;
-        for(const seg of x.segments){
-          const a=new Date(seg.start),b=new Date(seg.end),h=(b-a)/3600000;
-          if(!Number.isFinite(h)||h<=0||!(seg.category in historicalStandard))return {skip:true};
-          const isSpecial=a.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(z=>z.date===dk(a)));
-          if(isSpecial){oldSpecial[seg.category]+=h;specialHours+=h}else{historicalStandard[seg.category]+=h;standardHours+=h}
-        }
-        if(Math.abs(specialHours+standardHours-Number(old.total))>0.03)return {skip:true};
-        // Mixed shifts can only be safely repriced if stored amount matches the old
-        // categories at current standard rates (historical per-hour rates were not stored).
-        const oldExpected=["normal","ot","night"].reduce((sum,k)=>sum+Number(old[k]||0)*rate(k),0);
-        if(standardHours>0&&Math.abs(oldExpected-Number(old.amount))>0.03)return {skip:true};
+        const specialCategories=["sunday","sundayNight","holiday","holidayNight"];
+        const isSpecial=d=>d.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(h=>h.date===dk(d)));
+        const previous=Array.isArray(x.segments)&&x.segments.length?x.segments:null;
         const segments=[];
-        for(const seg of x.segments){
-          const a=new Date(seg.start),b=new Date(seg.end);
-          if(a.getDay()===0||(x.publicHolidayEntitled&&S.holidays.some(h=>h.date===dk(a))))segments.push(...calc(a,b,!!x.publicHolidayEntitled).segments);
-          else segments.push(seg);
+        if(previous){
+          for(const seg of previous){
+            const a=new Date(seg.start),b=new Date(seg.end);
+            if(!Number.isFinite(+a)||!Number.isFinite(+b)||b<=a||!keys.includes(seg.category))return {skip:true};
+            let d=new Date(a);
+            while(d<b){
+              const midnight=new Date(d);midnight.setHours(24,0,0,0);
+              const e=new Date(Math.min(+b,+midnight));
+              if(isSpecial(d))segments.push(...calc(d,e,!!x.publicHolidayEntitled).segments);
+              else segments.push({...seg,date:dk(d),start:d.toISOString(),end:e.toISOString()});
+              d=e;
+            }
+          }
+        }else segments.push(...c.segments);
+        const totals={normal:0,ot:0,night:0,sunday:0,sundayNight:0,holiday:0,holidayNight:0,total:0,amount:0};
+        for(const seg of segments){
+          const h=(new Date(seg.end)-new Date(seg.start))/3600000;
+          totals[seg.category]+=h;totals.total+=h;totals.amount+=h*rate(seg.category);
         }
-        const totals={normal:0,ot:0,night:0,sunday:0,sundayNight:0,holiday:0,holidayNight:0,total:Number(old.total),amount:0};
-        let specialAmount=0;
-        for(const seg of segments){const h=(new Date(seg.end)-new Date(seg.start))/3600000;totals[seg.category]+=h;if(!["normal","ot","night"].includes(seg.category))specialAmount+=h*rate(seg.category)}
-        totals.amount=standardHours>0?Number(old.amount)-["normal","ot","night"].reduce((sum,k)=>sum+oldSpecial[k]*rate(k),0)+specialAmount:specialAmount;
-        for(const k of [...keys,"amount"])totals[k]=Number(totals[k].toFixed(2));
+        if(Math.abs(totals.total-(end-start)/3600000)>0.03)return {skip:true};
+        for(const k of [...keys,"total","amount"])totals[k]=Number(totals[k].toFixed(2));
+        if(!specialCategories.some(k=>totals[k]>0))return null;
+        if([...keys,"total","amount"].every(k=>Number(old[k]||0)===totals[k]))return null;
         return {totals,segments};
       };
       if(S.mode==="demo"){
@@ -577,15 +578,10 @@ async function report(){
     const grand=grandTotal(visible);
     S.reportSummaryRows=selected?visible:[...visible,grand];
 
+    const categories=["normal","ot","night","sunday","sundayNight","holiday","holidayNight"].filter(k=>k==="sundayNight"?(S.settings.sundaySplit||grand[k]>0):k==="holidayNight"?(S.settings.holidaySplit||grand[k]>0):true);
     const amountCard='<div class="summary-card"><span class="muted">Total amount</span><b>'+money(grand.amount)+'</b></div>';
     $("reportSummary").innerHTML='<div class="summary-grid">'+
-      '<div class="summary-card"><span class="muted">Normal hours</span><b>'+grand.normal.toFixed(2)+'</b></div>'+
-      '<div class="summary-card"><span class="muted">OT hours</span><b>'+grand.ot.toFixed(2)+'</b></div>'+
-      '<div class="summary-card"><span class="muted">Night Shift hours</span><b>'+grand.night.toFixed(2)+'</b></div>'+
-      '<div class="summary-card"><span class="muted">Sunday hours</span><b>'+grand.sunday.toFixed(2)+'</b></div>'+
-      '<div class="summary-card"><span class="muted">Sun Night hours</span><b>'+grand.sundayNight.toFixed(2)+'</b></div>'+
-      '<div class="summary-card"><span class="muted">PH hours</span><b>'+grand.holiday.toFixed(2)+'</b></div>'+
-      '<div class="summary-card"><span class="muted">PH Night hours</span><b>'+grand.holidayNight.toFixed(2)+'</b></div>'+
+      categories.map(k=>'<div class="summary-card"><span class="muted">'+esc(label(k))+' hours</span><b>'+grand[k].toFixed(2)+'</b></div>').join("")+
       '<div class="summary-card"><span class="muted">Total hours</span><b>'+grand.total.toFixed(2)+'</b></div>'+
       amountCard+
     '</div>';
@@ -609,20 +605,20 @@ async function report(){
     for(const [lorryId,items] of grouped){
       const subtotal=aggByLorry(items)[0]||{normal:0,ot:0,night:0,sunday:0,sundayNight:0,holiday:0,holidayNight:0,total:0,amount:0};
       html+='<h3 style="margin-top:18px">'+esc(ln(lorryId,items[0]?.lorryPlate))+'</h3>';
-      html+='<table><thead><tr><th>Date</th><th>Shift</th><th>Start</th><th>End</th><th>Normal hrs</th><th>OT hrs</th><th>Night Shift hrs</th><th>Sunday hrs</th><th>Sun Night hrs</th><th>PH hrs</th><th>PH Night hrs</th><th>Total hrs</th>'+detailAmountHead+'</tr></thead><tbody>';
+      html+='<table><thead><tr><th>Date</th><th>Shift</th><th>Start</th><th>End</th>'+categories.map(k=>'<th>'+esc(label(k))+' hrs</th>').join("")+'<th>Total hrs</th>'+detailAmountHead+'</tr></thead><tbody>';
       html+=items.map(x=>{
         const st=new Date(x.correctedStart||x.originalStart),en=new Date(x.correctedEnd||x.originalEnd),t=x.totals||{};
         const amountCell="<td>"+money(t.amount)+"</td>";
         const endDisplay=(x.correctedOvernight??x.overnight)?fmtD(en)+" "+fmtT(en):fmtT(en);
-        return "<tr class='"+(S.holidays.some(h=>h.date===dk(st))?"calendar-holiday":st.getDay()===0?"calendar-sunday":"")+"'><td>"+esc(fmtD(st))+"</td><td>"+esc(x.shiftLabel||("Shift "+(x.shiftNo||"?")))+"</td><td>"+esc(fmtT(st))+"</td><td>"+esc(endDisplay)+"</td><td>"+Number(t.normal||0).toFixed(2)+"</td><td>"+Number(t.ot||0).toFixed(2)+"</td><td>"+Number(t.night||0).toFixed(2)+"</td><td>"+Number(t.sunday||0).toFixed(2)+"</td><td>"+Number(t.sundayNight||0).toFixed(2)+"</td><td>"+Number(t.holiday||0).toFixed(2)+"</td><td>"+Number(t.holidayNight||0).toFixed(2)+"</td><td>"+Number(t.total||0).toFixed(2)+"</td>"+amountCell+"</tr>";
+        return "<tr class='"+(S.holidays.some(h=>h.date===dk(st))?"calendar-holiday":st.getDay()===0?"calendar-sunday":"")+"'><td>"+esc(fmtD(st))+"</td><td>"+esc(x.shiftLabel||("Shift "+(x.shiftNo||"?")))+"</td><td>"+esc(fmtT(st))+"</td><td>"+esc(endDisplay)+"</td><td>"+categories.map(k=>Number(t[k]||0).toFixed(2)).join("</td><td>")+"</td><td>"+Number(t.total||0).toFixed(2)+"</td>"+amountCell+"</tr>";
       }).join("");
       html+='</tbody></table>';
       const summaryLabel=selected?"Total":"Subtotal";
-      html+='<table style="margin-top:8px"><thead><tr><th>'+summaryLabel+'</th><th>Normal hrs</th><th>OT hrs</th><th>Night Shift hrs</th><th>Sunday hrs</th><th>Sun Night hrs</th><th>PH hrs</th><th>PH Night hrs</th><th>Total hrs</th>'+subtotalAmountHead+'</tr></thead><tbody><tr><td>'+esc(ln(lorryId,items[0]?.lorryPlate))+'</td><td>'+subtotal.normal.toFixed(2)+'</td><td>'+subtotal.ot.toFixed(2)+'</td><td>'+subtotal.night.toFixed(2)+'</td><td>'+subtotal.sunday.toFixed(2)+'</td><td>'+subtotal.sundayNight.toFixed(2)+'</td><td>'+subtotal.holiday.toFixed(2)+'</td><td>'+subtotal.holidayNight.toFixed(2)+'</td><td>'+subtotal.total.toFixed(2)+'</td>'+"<td>"+money(subtotal.amount)+"</td>"+'</tr></tbody></table>';
+      html+='<table style="margin-top:8px"><thead><tr><th>'+summaryLabel+'</th>'+categories.map(k=>'<th>'+esc(label(k))+' hrs</th>').join("")+'<th>Total hrs</th>'+subtotalAmountHead+'</tr></thead><tbody><tr><td>'+esc(ln(lorryId,items[0]?.lorryPlate))+'</td><td>'+categories.map(k=>subtotal[k].toFixed(2)).join("</td><td>")+'</td><td>'+subtotal.total.toFixed(2)+'</td>'+"<td>"+money(subtotal.amount)+"</td>"+'</tr></tbody></table>';
     }
 
     if(!selected&&visible.length>1){
-      html+='<h3 style="margin-top:22px">Grand Total</h3><table><thead><tr><th>Scope</th><th>Normal hrs</th><th>OT hrs</th><th>Night Shift hrs</th><th>Sunday hrs</th><th>Sun Night hrs</th><th>PH hrs</th><th>PH Night hrs</th><th>Total hrs</th>'+subtotalAmountHead+'</tr></thead><tbody><tr><td>All Lorries</td><td>'+grand.normal.toFixed(2)+'</td><td>'+grand.ot.toFixed(2)+'</td><td>'+grand.night.toFixed(2)+'</td><td>'+grand.sunday.toFixed(2)+'</td><td>'+grand.sundayNight.toFixed(2)+'</td><td>'+grand.holiday.toFixed(2)+'</td><td>'+grand.holidayNight.toFixed(2)+'</td><td>'+grand.total.toFixed(2)+'</td>'+"<td>"+money(grand.amount)+"</td>"+'</tr></tbody></table>';
+      html+='<h3 style="margin-top:22px">Grand Total</h3><table><thead><tr><th>Scope</th>'+categories.map(k=>'<th>'+esc(label(k))+' hrs</th>').join("")+'<th>Total hrs</th>'+subtotalAmountHead+'</tr></thead><tbody><tr><td>All Lorries</td><td>'+categories.map(k=>grand[k].toFixed(2)).join("</td><td>")+'</td><td>'+grand.total.toFixed(2)+'</td>'+"<td>"+money(grand.amount)+"</td>"+'</tr></tbody></table>';
     }
 
     $("reportTable").innerHTML=html;
@@ -634,6 +630,7 @@ function reportExportMatrix(){
   const month=$("reportMonth").value||"";
   const selected=$("reportLorry").value;
   const rows=(S.reportRows||[]).slice().sort((a,b)=>new Date(a.correctedStart||a.originalStart)-new Date(b.correctedStart||b.originalStart));
+  const categories=["normal","ot","night","sunday","sundayNight","holiday","holidayNight"].filter(k=>k==="sundayNight"?(S.settings.sundaySplit||rows.some(x=>Number(x.totals?.[k]||0)>0)):k==="holidayNight"?(S.settings.holidaySplit||rows.some(x=>Number(x.totals?.[k]||0)>0)):true);
   const aoa=[["Lorry System Report"],["Month",month||"All"],[]];
   const grouped=new Map();
   rows.forEach(x=>{
@@ -644,25 +641,25 @@ function reportExportMatrix(){
 
   for(const [lorryId,items] of grouped){
     aoa.push([ln(lorryId,items[0]?.lorryPlate)]);
-    const headers=["Date","Shift","Start","End","Normal Hours","OT Hours","Night Shift Hours","Sunday Hours","Sunday Night Hours","PH Hours","PH Night Hours","Total Hours"];
+    const headers=["Date","Shift","Start","End",...categories.map(k=>label(k)+" Hours"),"Total Hours"];
     headers.push("Amount (RM)");
     aoa.push(headers);
     items.forEach(x=>{
       const st=new Date(x.correctedStart||x.originalStart),en=new Date(x.correctedEnd||x.originalEnd),t=x.totals||{};
       const endDisplay=(x.correctedOvernight??x.overnight)?fmtD(en)+" "+fmtT(en):fmtT(en);
-      const row=[fmtD(st),x.shiftLabel||("Shift "+(x.shiftNo||"?")),fmtT(st),endDisplay,Number(t.normal||0),Number(t.ot||0),Number(t.night||0),Number(t.sunday||0),Number(t.sundayNight||0),Number(t.holiday||0),Number(t.holidayNight||0),Number(t.total||0)];
+      const row=[fmtD(st),x.shiftLabel||("Shift "+(x.shiftNo||"?")),fmtT(st),endDisplay,...categories.map(k=>Number(t[k]||0)),Number(t.total||0)];
       row.push(Number(t.amount||0));
       aoa.push(row);
     });
     const sub=aggByLorry(items)[0]||{normal:0,ot:0,night:0,sunday:0,sundayNight:0,holiday:0,holidayNight:0,total:0,amount:0};
-    const subtotal=[selected?"Total":"Subtotal","", "", "",sub.normal,sub.ot,sub.night,sub.sunday,sub.sundayNight,sub.holiday,sub.holidayNight,sub.total];
+    const subtotal=[selected?"Total":"Subtotal","", "", "",...categories.map(k=>sub[k]),sub.total];
     subtotal.push(sub.amount);
     aoa.push(subtotal,[]);
   }
 
   if(!selected&&grouped.size>1){
     const grand=grandTotal(aggByLorry(rows));
-    const g=["Grand Total","","","",grand.normal,grand.ot,grand.night,grand.sunday,grand.sundayNight,grand.holiday,grand.holidayNight,grand.total];
+    const g=["Grand Total","","","",...categories.map(k=>grand[k]),grand.total];
     g.push(grand.amount);
     aoa.push(g);
   }
@@ -694,7 +691,8 @@ async function exportPdf(){
   const {month,aoa}=reportExportMatrix();
   const navy=[35,56,91],pale=[230,238,248],stripe=[246,249,253];let y=30,n=0;function page(){doc.setFillColor(...navy);doc.rect(0,0,297,22,"F");doc.setTextColor(255,255,255);doc.setFont(undefined,"bold");doc.setFontSize(14);doc.text("Lorry System Report",14,12);doc.setFont(undefined,"normal");doc.setFontSize(9);doc.text("Month: "+(month||"All"),282,12,{align:"right"});doc.setTextColor(30,44,63);y=30}page();
   doc.setFontSize(8);
-  const colX=[14,42,58,79,116,136,151,174,195,216,231,251,269];
+  const count=aoa.find(r=>r[0]==="Date")?.length||11;
+  const colX=[14,42,58,79,...Array.from({length:count-4},(_,i)=>116+i*(153/Math.max(1,count-5)))];
   for(const row of aoa.slice(3)){
     if(y>190){doc.addPage();page()}
     const isSection=row.length===1&&row[0];
@@ -710,8 +708,7 @@ async function exportPdf(){
     if(header||total){doc.setFillColor(...(header?navy:pale));doc.rect(12,y-4,272,7,"F")}else if(n++%2===0){doc.setFillColor(...stripe);doc.rect(12,y-4,272,7,"F")}doc.setTextColor(...(header?[255,255,255]:[30,44,63]));if(header||total)doc.setFont(undefined,"bold");
     row.forEach((v,i)=>{
       if(v===undefined||v===null||v==="")return;
-      const pdfHeaders=["Date","Shift","Start","End","Normal","OT","Night","Sunday","Sun Night","PH","PH Night","Total","Amount"];
-      const txt=header?pdfHeaders[i]:typeof v==="number"?Number(v).toFixed(2):String(v);
+      const txt=header?String(v).replace(" Hours","").replace("Night Shift","Night").replace("Public Holiday","PH").replace("Sunday Night","Sun Night").replace("Amount (RM)","Amount"):typeof v==="number"?Number(v).toFixed(2):String(v);
       doc.text(txt,colX[i]||14,y,{maxWidth:(colX[i+1]||285)-colX[i]-1});
     });
     if(header||total)doc.setFont(undefined,"normal");doc.setTextColor(30,44,63);
